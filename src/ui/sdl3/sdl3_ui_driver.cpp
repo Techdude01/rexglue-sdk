@@ -1,5 +1,6 @@
 #include "ui/sdl3/sdl3_ui_driver.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -81,7 +82,7 @@ f32 ToDetents(f32 turns) {
          static_cast<f32>(kScrollPerDetent);
 }
 
-f32 RatioOf(AspectRatio ratio) {
+[[maybe_unused]] f32 RatioOf(AspectRatio ratio) {
   switch (ratio) {
     case AspectRatio::kStretch:
       return 0.0f;
@@ -506,7 +507,7 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   s.monitor = config.monitor;
   SetLimits(config.min_width, config.min_height, config.aspect_ratio);
   s.CenterOnMonitor();
-  if (s.fullscreen) {
+  if (s.fullscreen && !hidden_window.Get()) {
     s.ApplyFullscreenMode();
     SDL_SetWindowFullscreen(s.window, true);
   }
@@ -515,6 +516,19 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
                            kCFPreferencesCurrentApplication);
   CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 #endif
+  if (hidden_window.Get()) {
+    int display_count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&display_count);
+    int off_x = 0;
+    SDL_Rect bounds;
+    for (int i = 0; i < display_count; ++i) {
+      if (SDL_GetDisplayBounds(displays[i], &bounds)) {
+        off_x = std::max(off_x, bounds.x + bounds.w);
+      }
+    }
+    SDL_free(displays);
+    SDL_SetWindowPosition(s.window, off_x + 64, 64);
+  }
   SDL_ShowWindow(s.window);
   s.has_focus = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
   return Ok();
@@ -560,8 +574,12 @@ void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
     return;
   }
   SDL_SetWindowMinimumSize(s.window, static_cast<int>(min_width), static_cast<int>(min_height));
+#if !REX_PLATFORM_MAC
   const f32 value = RatioOf(ratio);
   SDL_SetWindowAspectRatio(s.window, value, value);
+#else
+  (void)ratio;
+#endif
 }
 
 void SDL3UIDriver::SetFullscreen(bool fullscreen, bool exclusive, i32 monitor, u32 mode_width,

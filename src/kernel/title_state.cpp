@@ -281,7 +281,9 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui:
     apu_.reset();
   }
 
-  title_context_ = std::make_unique<TitleContext>(owner_);
+  if (!title_context_) {
+    title_context_ = std::make_unique<TitleContext>(owner_);
+  }
   graphics_ = graphics;
   if (graphics_) {
     if (auto status = graphics_->AttachTitle(GetTitleInfo(), *title_context_, *title_context_,
@@ -821,6 +823,16 @@ void TitleState::DestroyXAM() {
     xam_ = nullptr;
     xam_managers_ = nullptr;
   }
+}
+
+TitleContext* TitleState::EnsureTitleContext() {
+  if (!IsLoaded()) {
+    return nullptr;
+  }
+  if (!title_context_) {
+    title_context_ = std::make_unique<TitleContext>(owner_);
+  }
+  return title_context_.get();
 }
 
 }  // namespace rex::kernel

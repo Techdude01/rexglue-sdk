@@ -294,6 +294,7 @@ void CommandProcessor::WorkerThreadMain() {
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
     if (read_ptr_writeback_ptr_) {
+      PassSignalGate();
       StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
     }
   }
@@ -358,6 +359,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
       index <= std::to_underlying(xenos::Register::SCRATCH_REG7)) {
     u32 scratch_reg = index - std::to_underlying(xenos::Register::SCRATCH_REG0);
     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
+      PassSignalGate();
       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
       StoreReleaseHost(physical_memory_, mem_addr, value);
@@ -408,6 +410,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
                         std::bit_cast<u32>(new_gamma_ramp_rw_index));
         }
         if (write_gamma_ramp_component) {
+          gamma_ramp_version_.fetch_add(1, std::memory_order_release);
           OnGammaRamp256EntryTableValueWritten();
         }
       } break;
@@ -437,6 +440,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
                         std::bit_cast<u32>(new_gamma_ramp_rw_index));
         }
         if (write_gamma_ramp_component) {
+          gamma_ramp_version_.fetch_add(1, std::memory_order_release);
           OnGammaRampPWLValueWritten();
         }
       } break;
@@ -466,6 +470,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
         WriteRegister(std::to_underlying(xenos::Register::DC_LUT_RW_INDEX),
                       std::bit_cast<u32>(new_gamma_ramp_rw_index));
         if (gamma_ramp_write_enable_mask) {
+          gamma_ramp_version_.fetch_add(1, std::memory_order_release);
           OnGammaRamp256EntryTableValueWritten();
         }
       } break;
@@ -590,6 +595,8 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
     REXGPU_ERROR("primary ring buffer is outside physical memory");
     return write_index;
   }
+  u32 prev_buffer_addr = current_buffer_addr_;
+  current_buffer_addr_ = primary_buffer_ptr_;
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
@@ -600,6 +607,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
       break;
     }
   } while (reader.GetReadCount());
+  current_buffer_addr_ = prev_buffer_addr;
 
   OnPrimaryBufferEnd();
 
@@ -614,6 +622,8 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
     REXGPU_ERROR("indirect buffer is outside physical memory");
     return;
   }
+  u32 prev_buffer_addr = current_buffer_addr_;
+  current_buffer_addr_ = ptr;
   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
   do {
@@ -623,6 +633,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       break;
     }
   } while (reader.GetReadCount());
+  current_buffer_addr_ = prev_buffer_addr;
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -677,6 +688,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet
 
   u32 base_index = (packet & 0x7FFF);
   u32 write_one_reg = (packet >> 15) & 0x1;
+  if (!write_one_reg &&
+      base_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+      base_index + count <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W) + 1) {
+    auto* dest = const_cast<u32*>(register_file_->values + base_index);
+    for (u32 m = 0; m < count; ++m) {
+      dest[m] = reader->ReadAndSwap<u32>();
+    }
+    return true;
+  }
   for (u32 m = 0; m < count; m++) {
     u32 reg_data = reader->ReadAndSwap<u32>();
     u32 target_index = write_one_reg ? base_index : base_index + m;
@@ -705,6 +725,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
   u32 opcode = (packet >> 8) & 0x7F;
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
   auto data_start_offset = reader->GetReadOffset();
+  if (draw_observer_.load(std::memory_order_relaxed)) [[unlikely]] {
+    size_t header_offset =
+        (data_start_offset + reader->GetCapacity() - sizeof(u32)) % reader->GetCapacity();
+    observed_packet_address_ = current_buffer_addr_ + static_cast<u32>(header_offset);
+  }
 
   if (reader->GetReadCount() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType3 overflow (read count {:08X}, packet count {:08X})",
@@ -728,9 +753,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_NOP(reader, packet, count);
       break;
     case PM4_INTERRUPT:
+      PassSignalGate();
       result = ExecutePacketType3_INTERRUPT(reader, packet, count);
       break;
     case PM4_XE_SWAP:
+      PassSignalGate();
       result = ExecutePacketType3_XE_SWAP(reader, packet, count);
       break;
     case PM4_INDIRECT_BUFFER:
@@ -744,24 +771,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_REG_RMW(reader, packet, count);
       break;
     case PM4_REG_TO_MEM:
+      PassSignalGate();
       result = ExecutePacketType3_REG_TO_MEM(reader, packet, count);
       break;
     case PM4_MEM_WRITE:
+      PassSignalGate();
       result = ExecutePacketType3_MEM_WRITE(reader, packet, count);
       break;
     case PM4_COND_WRITE:
+      PassSignalGate();
       result = ExecutePacketType3_COND_WRITE(reader, packet, count);
       break;
     case PM4_EVENT_WRITE:
       result = ExecutePacketType3_EVENT_WRITE(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_SHD:
+      PassSignalGate();
       result = ExecutePacketType3_EVENT_WRITE_SHD(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_EXT:
+      PassSignalGate();
       result = ExecutePacketType3_EVENT_WRITE_EXT(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_ZPD:
+      PassSignalGate();
       result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
       break;
     case PM4_DRAW_INDX:
@@ -922,6 +955,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   }
 
   ++counter_;
+  const u64 executed = swaps_executed_.fetch_add(1, std::memory_order_release) + 1;
+  if (auto observer = swap_observer_.load(std::memory_order_acquire)) {
+    observer(swap_observer_user_, executed);
+  }
   return true;
 }
 
@@ -1237,9 +1274,20 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
     // Older D3D versions check ZFail.
     bool is_end_via_z_fail =
         sample_counts->ZFail_A == kQueryFinished || sample_counts->ZFail_B == kQueryFinished;
-    WriteSampleCounts(*sample_counts, is_end_via_z_pass || is_end_via_z_fail
-                                          ? static_cast<u32>(fake_sample_count)
-                                          : 0);
+    u32 sample_count = is_end_via_z_pass || is_end_via_z_fail
+                           ? static_cast<u32>(fake_sample_count)
+                           : 0;
+    if (is_end_via_z_pass || is_end_via_z_fail) {
+      if (auto resolver = occlusion_query_resolver_.load(std::memory_order_acquire)) {
+        u64 resolved = 0;
+        u32 sample_count_addr =
+            register_file_->values[std::to_underlying(xenos::Register::RB_SAMPLE_COUNT_ADDR)];
+        if (resolver(occlusion_query_resolver_user_, sample_count_addr, &resolved)) {
+          sample_count = static_cast<u32>(resolved);
+        }
+      }
+    }
+    WriteSampleCounts(*sample_counts, sample_count);
   }
 
   return true;
@@ -1310,32 +1358,72 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
 
   reader->AdvanceRead(count_remaining * sizeof(u32));
 
+  bool draw_issued = false;
   if (draw_succeeded) {
     auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
     if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
       bool major_mode_explicit =
           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
-      draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
-                                 is_indexed ? &index_buffer_info : nullptr, major_mode_explicit);
-      if (!draw_succeeded) {
-        auto vgt_output_path_cntl = register_file_->Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>();
-        auto vgt_hos_cntl = register_file_->Get<xenos::reg::VGT_HOS_CNTL>();
-        auto rb_modecontrol = register_file_->Get<xenos::reg::RB_MODECONTROL>();
-        REXGPU_ERROR(
-            "{}({}, {}, {}) failed in the driver "
-            "(major_mode={}, explicit_major={}, path_select={}, tess_mode={}, edram_mode={})",
-            opcode_name, static_cast<u32>(vgt_draw_initiator.num_indices),
-            static_cast<u32>(vgt_draw_initiator.prim_type),
-            static_cast<u32>(vgt_draw_initiator.source_select),
-            static_cast<u32>(vgt_draw_initiator.major_mode), static_cast<u32>(major_mode_explicit),
-            static_cast<u32>(vgt_output_path_cntl.path_select),
-            static_cast<u32>(vgt_hos_cntl.tess_mode), static_cast<u32>(rb_modecontrol.edram_mode));
+      if (host_rendering()) {
+        draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
+                                   is_indexed ? &index_buffer_info : nullptr, major_mode_explicit);
+        draw_issued = draw_succeeded;
+        if (!draw_succeeded) {
+          auto vgt_output_path_cntl = register_file_->Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>();
+          auto vgt_hos_cntl = register_file_->Get<xenos::reg::VGT_HOS_CNTL>();
+          auto rb_modecontrol = register_file_->Get<xenos::reg::RB_MODECONTROL>();
+          REXGPU_ERROR(
+              "{}({}, {}, {}) failed in the driver "
+              "(major_mode={}, explicit_major={}, path_select={}, tess_mode={}, edram_mode={})",
+              opcode_name, static_cast<u32>(vgt_draw_initiator.num_indices),
+              static_cast<u32>(vgt_draw_initiator.prim_type),
+              static_cast<u32>(vgt_draw_initiator.source_select),
+              static_cast<u32>(vgt_draw_initiator.major_mode),
+              static_cast<u32>(major_mode_explicit),
+              static_cast<u32>(vgt_output_path_cntl.path_select),
+              static_cast<u32>(vgt_hos_cntl.tess_mode),
+              static_cast<u32>(rb_modecontrol.edram_mode));
+        }
+      } else {
+        draw_issued = true;
       }
     }
   }
 
+  if (GpuDrawObserver observer = draw_observer_.load(std::memory_order_acquire)) [[unlikely]] {
+    GpuDrawInfo info{};
+    info.packet_address = observed_packet_address_;
+    info.opcode = (packet >> 8) & 0x7F;
+    info.registers = register_file_->values;
+    info.register_count = static_cast<u32>(xenos::RegisterFile::kRegisterCount);
+    info.bin_mask = bin_mask_;
+    info.bin_select = bin_select_;
+    info.issued = draw_issued;
+    if (Shader* vs = active_vertex_shader_) {
+      info.vertex_shader_hash = vs->GetUcodeDataHash();
+      if (vs->IsUcodeAnalyzed()) {
+        info.vertex_shader_constants = &vs->GetConstantRegisterMap();
+        info.vertex_shader_memexport = vs->GetMemExportEMWritten();
+      }
+    }
+    if (Shader* ps = active_pixel_shader_) {
+      info.pixel_shader_hash = ps->GetUcodeDataHash();
+      if (ps->IsUcodeAnalyzed()) {
+        info.pixel_shader_constants = &ps->GetConstantRegisterMap();
+        info.pixel_shader_memexport = ps->GetMemExportEMWritten();
+      }
+    }
+    observer(draw_observer_user_, info);
+  }
+
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.
   return true;
+}
+
+void CommandProcessor::SetDrawObserver(GpuDrawObserver observer, void* user) {
+  draw_observer_.store(nullptr, std::memory_order_release);
+  draw_observer_user_ = user;
+  draw_observer_.store(observer, std::memory_order_release);
 }
 
 bool CommandProcessor::ExecutePacketType3_DRAW_INDX(memory::RingBuffer* reader, u32 packet,

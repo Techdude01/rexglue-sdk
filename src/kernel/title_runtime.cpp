@@ -20,6 +20,7 @@
 #include <rex/utility.h>
 #include "kernel/settings_access.h"
 #include "kernel/rexkernel_module.h"
+#include "kernel/title_context.h"
 #include "kernel/title_state.h"
 #include <rex/kernel/types/content.h>
 #include <rex/xam/content_manager.h>
@@ -139,6 +140,24 @@ kernel::ISystemHeap& TitleRuntime::GetGuestHeap() {
 
 rex::memory::GuestMembase TitleRuntime::GetMembase() {
   return state_->GetAddressSpace()->GetMembase();
+}
+
+u8* TitleRuntime::GetPhysicalMembase() const {
+  auto* space = state_->GetAddressSpace();
+  return space ? space->GetPhysicalMembase() : nullptr;
+}
+
+u32 TitleRuntime::GetPhysicalAddress(u32 guest_address) const {
+  auto* space = state_->GetAddressSpace();
+  return space ? space->GetPhysicalAddress(guest_address) : UINT32_MAX;
+}
+
+IPhysicalMemory* TitleRuntime::GetPhysicalMemory() {
+  return state_->EnsureTitleContext();
+}
+
+IPhysicalWriteWatch* TitleRuntime::GetPhysicalWriteWatch() {
+  return state_->EnsureTitleContext();
 }
 
 kernel::ITitleExit& TitleRuntime::GetTitleExit() {

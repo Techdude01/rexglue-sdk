@@ -657,6 +657,16 @@ void GuestAddressSpace::EnablePhysicalMemoryAccessCallbacks(u32 physical_address
                                          enable_invalidation_notifications, enable_data_providers);
 }
 
+void GuestAddressSpace::UnwatchPhysicalMemoryLocked(u32 physical_address, u32 length,
+                                                    bool unprotect) {
+  if (!length) {
+    return;
+  }
+  heaps_.va0000000.UnprotectAndUnwatchRangeLocked(physical_address, length, unprotect);
+  heaps_.vc0000000.UnprotectAndUnwatchRangeLocked(physical_address, length, unprotect);
+  heaps_.ve0000000.UnprotectAndUnwatchRangeLocked(physical_address, length, unprotect);
+}
+
 u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
   bool is_physical = !!(system_heap_flags & kernel::kSystemHeapPhysical);
   auto heap = LookupHeapByType(is_physical, 4096);
@@ -2027,6 +2037,19 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
         page_size_ < system_page_size_
             ? GetHostPageAccess(i)
             : ToPageAccess(page_table_[guest_page_number].current_protect);
+    if (current_page_access == rex::memory::PageAccess::kNoAccess && parent_heap_) {
+      const u32 page_phys_addr =
+          rex::SatSub(i * system_page_size_, GetHostAddressOffset()) + physical_address_offset;
+      const u32 parent_page = page_phys_addr >> parent_heap_->page_size_shift_;
+      if (parent_page < parent_heap_->page_table_.size()) {
+        const u32 parent_protect = parent_heap_->page_table_[parent_page].current_protect;
+        if (parent_protect) {
+          current_page_access = ToPageAccess(parent_protect);
+        } else if (parent_heap_->page_table_[parent_page].state & kMemoryAllocationCommit) {
+          current_page_access = rex::memory::PageAccess::kReadWrite;
+        }
+      }
+    }
     bool protect_system_page = false;
     if (current_page_access != rex::memory::PageAccess::kNoAccess) {
       if (enable_invalidation_notifications) {
@@ -2055,6 +2078,102 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
         protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
         static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
         protect_access);
+  }
+}
+
+void PhysicalHeap::UnprotectAndUnwatchRangeLocked(u32 physical_address, u32 length,
+                                                  bool unprotect) {
+  if (length == 0) {
+    return;
+  }
+  u32 physical_address_offset = GetPhysicalAddress(heap_base_);
+  if (physical_address < physical_address_offset) {
+    if (physical_address_offset - physical_address >= length) {
+      return;
+    }
+    length -= physical_address_offset - physical_address;
+    physical_address = physical_address_offset;
+  }
+  u32 heap_relative_address = physical_address - physical_address_offset;
+  if (heap_relative_address >= heap_size_) {
+    return;
+  }
+  length = std::min(length, heap_size_ - heap_relative_address);
+  if (length == 0) {
+    return;
+  }
+
+  u32 system_page_first = (heap_relative_address + GetHostAddressOffset()) / system_page_size_;
+  u32 system_page_last =
+      (heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_;
+  system_page_last = std::min(system_page_last, system_page_count_ - 1);
+  if (system_page_first > system_page_last) {
+    return;
+  }
+  u32 block_index_first = system_page_first >> 6;
+  u32 block_index_last = system_page_last >> 6;
+
+  if (unprotect) {
+    u8* protect_base = membase_ + heap_base_;
+    u32 unprotect_system_page_first = UINT32_MAX;
+    for (u32 i = system_page_first; i <= system_page_last; ++i) {
+      bool unprotect_page = (system_page_flags_[i >> 6].notify_on_invalidation &
+                             (static_cast<u64>(1) << (i & 63))) != 0;
+      if (unprotect_page) {
+        u32 guest_page_number =
+            rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
+        rex::memory::PageAccess guest_access =
+            page_size_ < system_page_size_
+                ? GetHostPageGuestAccess(i)
+                : ToPageAccess(page_table_[guest_page_number].current_protect);
+        if (guest_access == rex::memory::PageAccess::kNoAccess && parent_heap_) {
+          const u32 page_phys_addr =
+              rex::SatSub(i * system_page_size_, GetHostAddressOffset()) + physical_address_offset;
+          const u32 parent_page = page_phys_addr >> parent_heap_->page_size_shift_;
+          if (parent_page < parent_heap_->page_table_.size()) {
+            const u32 parent_protect = parent_heap_->page_table_[parent_page].current_protect;
+            guest_access = parent_protect ? ToPageAccess(parent_protect)
+                                          : rex::memory::PageAccess::kReadWrite;
+          } else {
+            guest_access = rex::memory::PageAccess::kReadWrite;
+          }
+        }
+        if (guest_access != rex::memory::PageAccess::kReadWrite) {
+          unprotect_page = false;
+        }
+      }
+      if (unprotect_page) {
+        if (unprotect_system_page_first == UINT32_MAX) {
+          unprotect_system_page_first = i;
+        }
+      } else {
+        if (unprotect_system_page_first != UINT32_MAX) {
+          rex::memory::Protect(
+              protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
+              static_cast<size_t>(i - unprotect_system_page_first) * system_page_size_,
+              rex::memory::PageAccess::kReadWrite);
+          unprotect_system_page_first = UINT32_MAX;
+        }
+      }
+    }
+    if (unprotect_system_page_first != UINT32_MAX) {
+      rex::memory::Protect(
+          protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
+          static_cast<size_t>(system_page_last + 1 - unprotect_system_page_first) *
+              system_page_size_,
+          rex::memory::PageAccess::kReadWrite);
+    }
+  }
+
+  for (u32 i = block_index_first; i <= block_index_last; ++i) {
+    u64 mask = 0;
+    if (i == block_index_first) {
+      mask |= (static_cast<u64>(1) << (system_page_first & 63)) - 1;
+    }
+    if (i == block_index_last && (system_page_last & 63) != 63) {
+      mask |= ~((static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1);
+    }
+    system_page_flags_[i].notify_on_invalidation &= mask;
   }
 }
 
@@ -2147,69 +2266,16 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     unwatch_first = std::max(unwatch_first, physical_address_start & ~(kMaxUnwatchExcess - 1));
     unwatch_last = std::min(
         unwatch_last, (physical_address_start + physical_length - 1) | (kMaxUnwatchExcess - 1));
-    unwatch_first = rex::SatSub(unwatch_first, physical_address_offset);
-    unwatch_last = rex::SatSub(unwatch_last, physical_address_offset);
-    unwatch_first = std::min(unwatch_first, heap_size_ - 1);
-    unwatch_last = std::min(unwatch_last, heap_size_ - 1);
-    unwatch_first += GetHostAddressOffset();
-    unwatch_last += GetHostAddressOffset();
-    REX_ASSERT(unwatch_first <= unwatch_last);
-    system_page_first = unwatch_first / system_page_size_;
-    system_page_last = unwatch_last / system_page_size_;
-    block_index_first = system_page_first >> 6;
-    block_index_last = system_page_last >> 6;
+  } else {
+    unwatch_first = physical_address_start;
+    unwatch_last = physical_address_start + physical_length - 1;
   }
 
-  if (unprotect) {
-    u8* protect_base = membase_ + heap_base_;
-    u32 unprotect_system_page_first = UINT32_MAX;
-    for (u32 i = system_page_first; i <= system_page_last; ++i) {
-      bool unprotect_page = (system_page_flags_[i >> 6].notify_on_invalidation &
-                             (static_cast<u64>(1) << (i & 63))) != 0;
-      if (unprotect_page) {
-        u32 guest_page_number =
-            rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
-        const rex::memory::PageAccess guest_access =
-            page_size_ < system_page_size_
-                ? GetHostPageGuestAccess(i)
-                : ToPageAccess(page_table_[guest_page_number].current_protect);
-        if (guest_access != rex::memory::PageAccess::kReadWrite) {
-          unprotect_page = false;
-        }
-      }
-      if (unprotect_page) {
-        if (unprotect_system_page_first == UINT32_MAX) {
-          unprotect_system_page_first = i;
-        }
-      } else {
-        if (unprotect_system_page_first != UINT32_MAX) {
-          rex::memory::Protect(
-              protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-              static_cast<size_t>(i - unprotect_system_page_first) * system_page_size_,
-              rex::memory::PageAccess::kReadWrite);
-          unprotect_system_page_first = UINT32_MAX;
-        }
-      }
-    }
-    if (unprotect_system_page_first != UINT32_MAX) {
-      rex::memory::Protect(
-          protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-          static_cast<size_t>(system_page_last + 1 - unprotect_system_page_first) *
-              system_page_size_,
-          rex::memory::PageAccess::kReadWrite);
-    }
-  }
+  const u32 unwatch_phys_start = unwatch_first;
+  const u32 unwatch_phys_len =
+      unwatch_last >= unwatch_first ? (unwatch_last - unwatch_first + 1) : 0;
 
-  for (u32 i = block_index_first; i <= block_index_last; ++i) {
-    u64 mask = 0;
-    if (i == block_index_first) {
-      mask |= (static_cast<u64>(1) << (system_page_first & 63)) - 1;
-    }
-    if (i == block_index_last && (system_page_last & 63) != 63) {
-      mask |= ~((static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1);
-    }
-    system_page_flags_[i].notify_on_invalidation &= mask;
-  }
+  memory_->UnwatchPhysicalMemoryLocked(unwatch_phys_start, unwatch_phys_len, unprotect);
 
   return true;
 }

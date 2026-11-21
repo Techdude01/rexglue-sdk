@@ -29,6 +29,9 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
   REX_SETTING(std::string, video_driver, "",
               "SDL video driver, empty for SDL's default; dummy runs with no display",
               kStartupOnly);
+  REX_SETTING(bool, hidden_window, false,
+              "Show the window off all displays so Cocoa/SDL keep full display-link pacing",
+              kStartupOnly);
 
   SDL3UIDriver();
   ~SDL3UIDriver() override;

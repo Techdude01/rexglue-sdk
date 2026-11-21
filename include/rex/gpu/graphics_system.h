@@ -26,6 +26,32 @@ struct FrameStats {
   u64 frame_count = 0; /**< Title frames since launch. */
 };
 
+struct GpuDrawInfo {
+  u32 packet_address = 0;
+  u32 opcode = 0;
+  const u32* registers = nullptr;
+  u32 register_count = 0;
+  u64 bin_mask = 0;
+  u64 bin_select = 0;
+  bool issued = false;
+  u64 vertex_shader_hash = 0;
+  u64 pixel_shader_hash = 0;
+  const void* vertex_shader_constants = nullptr;
+  const void* pixel_shader_constants = nullptr;
+  u8 vertex_shader_memexport = 0;
+  u8 pixel_shader_memexport = 0;
+};
+using GpuDrawObserver = void (*)(void* user, const GpuDrawInfo& info);
+using OcclusionQueryResolver = bool (*)(void* user, u32 sample_count_address, u64* samples);
+using GpuSignalGate = void (*)(void* user);
+using GpuSwapObserver = void (*)(void* user, u64 swaps_executed);
+
+struct GammaRamp {
+  u32 table[256] = {};
+  u32 pwl[128][3] = {};
+  u64 version = 0;
+};
+
 class REX_GPU_API GraphicsSettings final : public SettingOwner {
  public:
   GraphicsSettings();
@@ -66,6 +92,40 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 1)
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  virtual bool SetDrawObserver(GpuDrawObserver observer, void* user) {
+    (void)observer;
+    (void)user;
+    return false;
+  }
+  virtual bool SetHostRendering(bool enabled) {
+    (void)enabled;
+    return false;
+  }
+  virtual bool SetSignalGate(GpuSignalGate gate, void* user) {
+    (void)gate;
+    (void)user;
+    return false;
+  }
+  virtual bool SetSwapObserver(GpuSwapObserver observer, void* user) {
+    (void)observer;
+    (void)user;
+    return false;
+  }
+  virtual bool SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) {
+    (void)resolver;
+    (void)user;
+    return false;
+  }
+  virtual bool GetGammaRamp(GammaRamp& ramp) const {
+    (void)ramp;
+    return false;
+  }
+  virtual bool GetSwapCounts(u64& issued, u64& executed) const {
+    (void)issued;
+    (void)executed;
+    return false;
+  }
 };
 
 }  // namespace rex::gpu

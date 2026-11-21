@@ -2139,6 +2139,12 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
 
   if (!graphics_system_)
     return;
+  if (!host_rendering()) {
+    if (submission_open_) {
+      EndSubmission(true);
+    }
+    return;
+  }
   gpu::Presenter* presenter = graphics_system_->GetHostPresenter();
   if (!presenter) {
     REXGPU_ERROR("XELOG_GPU PRESENT: NO PRESENTER");

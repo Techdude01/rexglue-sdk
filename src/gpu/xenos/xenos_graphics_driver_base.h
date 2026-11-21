@@ -84,6 +84,13 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
   u32 ReadRegister(u32 index) override;
   void WriteRegister(u32 index, u32 value) override;
+  bool SetDrawObserver(GpuDrawObserver observer, void* user) override;
+  bool SetHostRendering(bool enabled) override;
+  bool SetSignalGate(GpuSignalGate gate, void* user) override;
+  bool SetSwapObserver(GpuSwapObserver observer, void* user) override;
+  bool SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) override;
+  bool GetGammaRamp(GammaRamp& ramp) const override;
+  bool GetSwapCounts(u64& issued, u64& executed) const override;
 
   ::rex::gpu::Presenter* GetHostPresenter() const {
     return presentation_ ? presentation_->GetPresenter() : nullptr;
@@ -186,6 +193,17 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   std::condition_variable frame_signal_;
   u64 swap_count_ = 0;
   u64 swap_seen_ = 0;
+
+  std::mutex hooks_mutex_;
+  GpuDrawObserver pending_draw_observer_ = nullptr;
+  void* pending_draw_observer_user_ = nullptr;
+  bool pending_host_rendering_ = true;
+  GpuSignalGate pending_signal_gate_ = nullptr;
+  void* pending_signal_gate_user_ = nullptr;
+  GpuSwapObserver pending_swap_observer_ = nullptr;
+  void* pending_swap_observer_user_ = nullptr;
+  OcclusionQueryResolver pending_occlusion_query_resolver_ = nullptr;
+  void* pending_occlusion_query_resolver_user_ = nullptr;
 };
 
 }  // namespace rex::gpu

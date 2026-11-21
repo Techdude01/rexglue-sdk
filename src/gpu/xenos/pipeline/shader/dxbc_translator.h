@@ -64,6 +64,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   void SetOptions(const DXBCOptions& options);
 
+  void SetShaderResolutionScale(f32 scale_x, f32 scale_y) {
+    shader_resolution_scale_x_ = scale_x > 1.0f ? scale_x : 1.0f;
+    shader_resolution_scale_y_ = scale_y > 1.0f ? scale_y : 1.0f;
+  }
+
   union Modification {
     /**
      * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
@@ -965,6 +970,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
+  f32 shader_resolution_scale_x_ = 1.0f;
+  f32 shader_resolution_scale_y_ = 1.0f;
 
   bool is_depth_only_pixel_shader_ = false;
 

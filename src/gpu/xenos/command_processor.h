@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <rex/gpu/graphics_system.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/setting.h>
@@ -118,6 +119,36 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   // "Desired" is for the external thread managing the post processing effect.
   void SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect);
+
+  void SetDrawObserver(GpuDrawObserver observer, void* user);
+  void SetHostRendering(bool enabled) { host_rendering_.store(enabled, std::memory_order_relaxed); }
+  bool host_rendering() const { return host_rendering_.load(std::memory_order_relaxed); }
+  void SetSignalGate(GpuSignalGate gate, void* user) {
+    signal_gate_.store(nullptr, std::memory_order_release);
+    signal_gate_user_ = user;
+    signal_gate_.store(gate, std::memory_order_release);
+  }
+  void SetSwapObserver(GpuSwapObserver observer, void* user) {
+    swap_observer_.store(nullptr, std::memory_order_release);
+    swap_observer_user_ = user;
+    swap_observer_.store(observer, std::memory_order_release);
+  }
+  void SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) {
+    occlusion_query_resolver_.store(nullptr, std::memory_order_release);
+    occlusion_query_resolver_user_ = user;
+    occlusion_query_resolver_.store(resolver, std::memory_order_release);
+  }
+  bool GetGammaRamp(GammaRamp& ramp) const {
+    std::memcpy(ramp.table, gamma_ramp_256_entry_table_, sizeof(ramp.table));
+    std::memcpy(ramp.pwl, gamma_ramp_pwl_rgb_, sizeof(ramp.pwl));
+    ramp.version = gamma_ramp_version_.load(std::memory_order_acquire);
+    return true;
+  }
+  bool GetSwapCounts(u64& issued, u64& executed) const {
+    executed = swaps_executed_.load(std::memory_order_acquire);
+    issued = executed;
+    return true;
+  }
   /**
    * Issues a swap. The front buffer may be a texture written by the CPU, not a resolve destination.
    */
@@ -409,9 +440,29 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
+  void PassSignalGate() {
+    if (auto gate = signal_gate_.load(std::memory_order_acquire)) {
+      gate(signal_gate_user_);
+    }
+  }
+
+  std::atomic<bool> host_rendering_{true};
+  std::atomic<GpuDrawObserver> draw_observer_{nullptr};
+  void* draw_observer_user_ = nullptr;
+  u32 observed_packet_address_ = 0;
+  u32 current_buffer_addr_ = 0;
+  std::atomic<GpuSignalGate> signal_gate_{nullptr};
+  void* signal_gate_user_ = nullptr;
+  std::atomic<GpuSwapObserver> swap_observer_{nullptr};
+  void* swap_observer_user_ = nullptr;
+  std::atomic<OcclusionQueryResolver> occlusion_query_resolver_{nullptr};
+  void* occlusion_query_resolver_user_ = nullptr;
+  std::atomic<u64> swaps_executed_{0};
+
  private:
   xenos::reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};
   xenos::reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
+  mutable std::atomic<u64> gamma_ramp_version_{0};
   u32 gamma_ramp_rw_component_ = 0;
 };
 

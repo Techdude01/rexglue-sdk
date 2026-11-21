@@ -362,6 +362,8 @@ class TitleState : public ITitleExit, public ITitleDebugOutput, public rex::NonC
 
   KernelSettings& GetKernelSettings() const;
 
+  TitleContext* EnsureTitleContext();
+
   kernel::shim::GuestHeap heap;
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};

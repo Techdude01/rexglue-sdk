@@ -51,7 +51,9 @@ DXBCShaderTranslator::DXBCShaderTranslator(const XenosSettings& settings,
       gamma_render_target_as_unorm8_(gamma_render_target_as_unorm8),
       msaa_2x_supported_(msaa_2x_supported),
       draw_resolution_scale_x_(draw_resolution_scale_x),
-      draw_resolution_scale_y_(draw_resolution_scale_y) {
+      draw_resolution_scale_y_(draw_resolution_scale_y),
+      shader_resolution_scale_x_(static_cast<f32>(draw_resolution_scale_x)),
+      shader_resolution_scale_y_(static_cast<f32>(draw_resolution_scale_y)) {
   REX_ASSERT(draw_resolution_scale_x != 0);
   REX_ASSERT(draw_resolution_scale_y != 0);
   shader_code_.reserve(8192);
@@ -507,12 +509,12 @@ void DXBCShaderTranslator::StartPixelShader() {
         uses_register_dynamic_addressing ? PushSystemTemp() : param_gen_interpolator;
     in_position_used_ |= 0b0011;
     a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-    u32 resolution_scaled_axes = static_cast<u32>(draw_resolution_scale_x_ > 1) |
-                                 (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
+    u32 resolution_scaled_axes = static_cast<u32>(shader_resolution_scale_x_ > 1.0f) |
+                                 (static_cast<u32>(shader_resolution_scale_y_ > 1.0f) << 1);
     if (resolution_scaled_axes) {
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
-               dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
-                             1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+               dxbc::Src::LF(1.0f / shader_resolution_scale_x_,
+                             1.0f / shader_resolution_scale_y_, 1.0f, 1.0f));
     }
     if (shader_modification.pixel.param_gen_point) {
       a_.OpMov(dxbc::Dest::R(param_gen_temp, 0b0001),

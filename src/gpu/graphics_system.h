@@ -38,6 +38,13 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+  bool SetDrawObserver(GpuDrawObserver observer, void* user) override;
+  bool SetHostRendering(bool enabled) override;
+  bool SetSignalGate(GpuSignalGate gate, void* user) override;
+  bool SetSwapObserver(GpuSwapObserver observer, void* user) override;
+  bool SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) override;
+  bool GetGammaRamp(GammaRamp& ramp) const override;
+  bool GetSwapCounts(u64& issued, u64& executed) const override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

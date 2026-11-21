@@ -221,4 +221,32 @@ void GraphicsSystem::WriteRegister(u32 index, u32 value) {
   }
 }
 
+bool GraphicsSystem::SetDrawObserver(GpuDrawObserver observer, void* user) {
+  return state_->xenos != nullptr && state_->xenos->SetDrawObserver(observer, user);
+}
+
+bool GraphicsSystem::SetHostRendering(bool enabled) {
+  return state_->xenos != nullptr && state_->xenos->SetHostRendering(enabled);
+}
+
+bool GraphicsSystem::SetSignalGate(GpuSignalGate gate, void* user) {
+  return state_->xenos != nullptr && state_->xenos->SetSignalGate(gate, user);
+}
+
+bool GraphicsSystem::SetSwapObserver(GpuSwapObserver observer, void* user) {
+  return state_->xenos != nullptr && state_->xenos->SetSwapObserver(observer, user);
+}
+
+bool GraphicsSystem::SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) {
+  return state_->xenos != nullptr && state_->xenos->SetOcclusionQueryResolver(resolver, user);
+}
+
+bool GraphicsSystem::GetGammaRamp(GammaRamp& ramp) const {
+  return state_->xenos != nullptr && state_->xenos->GetGammaRamp(ramp);
+}
+
+bool GraphicsSystem::GetSwapCounts(u64& issued, u64& executed) const {
+  return state_->xenos != nullptr && state_->xenos->GetSwapCounts(issued, executed);
+}
+
 }  // namespace rex::gpu

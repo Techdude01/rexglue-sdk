@@ -200,7 +200,7 @@ find_package(Vulkan ${REXGLUE_VULKAN_MIN_VERSION} REQUIRED ${REXGLUE_VULKAN_COMP
 # VMA - header-only, from the Vulkan SDK and private to the Vulkan backend
 find_path(
   REXGLUE_VMA_INCLUDE_DIR vk_mem_alloc.h
-  HINTS "${Vulkan_INCLUDE_DIR}"
+  HINTS "${Vulkan_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-memory-allocator/include"
   PATH_SUFFIXES vma REQUIRED
 )
 add_library(rex-vma INTERFACE)
@@ -304,8 +304,12 @@ add_subdirectory(glslang)
 endblock()
 foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV)
   if (TARGET ${glslang_target})
-    target_compile_options(${glslang_target} PRIVATE -w)
-    set_target_properties(${glslang_target} PROPERTIES SYSTEM ON)
+    target_compile_options(${glslang_target} PRIVATE -w -fvisibility=hidden -fvisibility-inlines-hidden)
+    set_target_properties(${glslang_target} PROPERTIES
+      SYSTEM ON
+      CXX_VISIBILITY_PRESET hidden
+      VISIBILITY_INLINES_HIDDEN ON
+    )
   endif ()
 endforeach ()
 # glslang sets the FOLDER of its targets itself, which replaces the folder set above

@@ -743,10 +743,11 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                 dxbc::Src::R(size_and_is_3d_temp));
     }
   }
-  u32 revert_resolution_scale_axes = options_.scaled_texture_offsets
-                                         ? static_cast<u32>(draw_resolution_scale_x_ > 1) |
-                                               (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1)
-                                         : 0;
+  u32 revert_resolution_scale_axes =
+      options_.scaled_texture_offsets
+          ? static_cast<u32>(shader_resolution_scale_x_ > 1.0f) |
+                (static_cast<u32>(shader_resolution_scale_y_ > 1.0f) << 1)
+          : 0;
 
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
@@ -774,9 +775,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                   dxbc::Src::kXXXX),
                dxbc::Src::LU(static_cast<u32>(1) << tfetch_index));
       a_.OpIf(true, dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
-      dxbc::Src resolution_scale_src(dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                                                   static_cast<f32>(draw_resolution_scale_y_), 1.0f,
-                                                   1.0f));
+      dxbc::Src resolution_scale_src(dxbc::Src::LF(shader_resolution_scale_x_,
+                                                   shader_resolution_scale_y_, 1.0f, 1.0f));
       if (resolution_scaled_coord_components) {
         a_.OpMul(dxbc::Dest::R(system_temp_result_, resolution_scaled_coord_components), coord_src,
                  resolution_scale_src);
@@ -864,8 +864,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpAdd(
               dxbc::Dest::R(coord_and_sampler_temp, normalized_components_with_scaled_offsets),
               coord_operand,
-              dxbc::Src::LF(offsets[0] / static_cast<f32>(draw_resolution_scale_x_),
-                            offsets[1] / static_cast<f32>(draw_resolution_scale_y_), 0.0f, 0.0f));
+              dxbc::Src::LF(offsets[0] / shader_resolution_scale_x_,
+                            offsets[1] / shader_resolution_scale_y_, 0.0f, 0.0f));
           a_.OpElse();
           a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, normalized_components_with_scaled_offsets),
                    coord_operand, offsets_src);
@@ -917,8 +917,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpIf(true, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
           a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp, normalized_components_with_scaled_offsets),
                    dxbc::Src::R(coord_and_sampler_temp),
-                   dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
-                                 1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
+                   dxbc::Src::LF(1.0f / shader_resolution_scale_x_,
+                                 1.0f / shader_resolution_scale_y_, 1.0f, 1.0f),
                    coord_operand);
           a_.OpElse();
           a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, normalized_components_with_scaled_offsets),

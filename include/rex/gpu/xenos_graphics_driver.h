@@ -11,6 +11,7 @@
 #pragma once
 
 #include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/types.h>
 
 namespace rex::gpu {
@@ -43,6 +44,40 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
 
   /** Writes a GPU register for the guest. Any guest thread. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  virtual bool SetDrawObserver(GpuDrawObserver observer, void* user) {
+    (void)observer;
+    (void)user;
+    return false;
+  }
+  virtual bool SetHostRendering(bool enabled) {
+    (void)enabled;
+    return false;
+  }
+  virtual bool SetSignalGate(GpuSignalGate gate, void* user) {
+    (void)gate;
+    (void)user;
+    return false;
+  }
+  virtual bool SetSwapObserver(GpuSwapObserver observer, void* user) {
+    (void)observer;
+    (void)user;
+    return false;
+  }
+  virtual bool SetOcclusionQueryResolver(OcclusionQueryResolver resolver, void* user) {
+    (void)resolver;
+    (void)user;
+    return false;
+  }
+  virtual bool GetGammaRamp(GammaRamp& ramp) const {
+    (void)ramp;
+    return false;
+  }
+  virtual bool GetSwapCounts(u64& issued, u64& executed) const {
+    (void)issued;
+    (void)executed;
+    return false;
+  }
 };
 
 }  // namespace rex::gpu

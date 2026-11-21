@@ -194,9 +194,15 @@ void ConfigureMacOSVulkanEnvironment(const MacOSVulkanRuntimePaths& paths) {
   if (!paths.sdk_root.empty()) {
     SetIfUnset("VULKAN_SDK", paths.sdk_root);
   }
+  // If VK_DRIVER_FILES/VK_ICD_FILENAMES points to a KosmicKrisp manifest whose dylib is absent
+  // (or because Xenos host Vulkan emulation requires fragmentStoresAndAtomics/vertexPipelineStoresAndAtomics
+  // supported by MoltenVK), prefer a valid MoltenVK ICD for the host Vulkan provider.
   if (!paths.moltenvk_icd.empty()) {
-    SetIfUnset("VK_DRIVER_FILES", paths.moltenvk_icd);
-    SetIfUnset("VK_ICD_FILENAMES", paths.moltenvk_icd);
+    rex::platform::SetEnvironmentValue("VK_DRIVER_FILES", paths.moltenvk_icd.string());
+    rex::platform::SetEnvironmentValue("VK_ICD_FILENAMES", paths.moltenvk_icd.string());
+  } else {
+    unsetenv("VK_DRIVER_FILES");
+    unsetenv("VK_ICD_FILENAMES");
   }
 }
 

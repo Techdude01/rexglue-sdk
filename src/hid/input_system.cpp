@@ -1,7 +1,12 @@
 #include "hid/input_system.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include <rex/chrono.h>
 #include <rex/input_keys.h>
@@ -20,6 +25,190 @@ using detail::Device;
 using detail::DeviceKey;
 
 namespace {
+
+struct InputTraceState {
+  uint32_t result = 0;
+  uint32_t packet = 0;
+  uint16_t buttons = 0;
+  uint8_t lt = 0, rt = 0;
+  int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+  bool operator==(const InputTraceState&) const = default;
+  bool neutral() const { return !buttons && !lt && !rt && !lx && !ly && !rx && !ry; }
+  bool released() const {
+    return !buttons && !lt && !rt &&
+           int64_t(lx) * lx + int64_t(ly) * ly <= int64_t(7849) * 7849 &&
+           int64_t(rx) * rx + int64_t(ry) * ry <= int64_t(8689) * 8689;
+  }
+};
+
+struct InputTraceEvent {
+  uint64_t micros = 0, poll = 0;
+  InputTraceState state;
+};
+
+class InputTrace {
+ public:
+  static constexpr uint64_t kMaxMicros = 900000000;
+  static constexpr uint64_t kMaxPolls = 1000000;
+  static constexpr size_t kMaxEvents = 65536;
+  ~InputTrace() {
+    if (file_) {
+      if (!replay_ && !complete_ && have_last_) {
+        if (!last_.neutral()) {
+          std::fprintf(file_, "S %llu %llu %u %u 0 0 0 0 0 0 0\n",
+                       static_cast<unsigned long long>(last_micros_),
+                       static_cast<unsigned long long>(polls_ + 1), last_.result, last_.packet + 1);
+        }
+        std::fprintf(file_, "END %llu %llu\n", static_cast<unsigned long long>(last_micros_),
+                     static_cast<unsigned long long>(polls_ + 1));
+        std::fflush(file_);
+      }
+      std::fclose(file_);
+    }
+  }
+  bool OpenRecord(const std::filesystem::path& path) {
+    if (file_ || replay_ || complete_) return Fail("trace already configured");
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::filesystem::remove(path, ec);
+    file_ = std::fopen(path.string().c_str(), "wx");
+    if (!file_) file_ = std::fopen(path.string().c_str(), "w");
+    if (!file_) return Fail("cannot exclusively create input trace");
+    if (std::fputs("COSMIC_INPUT_TRACE 1\n", file_) < 0 || std::fflush(file_))
+      return Fail("cannot write trace header");
+    return true;
+  }
+  bool OpenReplay(const std::filesystem::path& path, bool by_poll = false) {
+    if (file_ || replay_ || complete_) return Fail("trace already configured");
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > 16 * 1024 * 1024) return Fail("missing or oversized input trace");
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line) || line != "COSMIC_INPUT_TRACE 1")
+      return Fail("unsupported input trace header");
+    std::vector<InputTraceEvent> parsed;
+    bool ended = false;
+    uint64_t end_time = 0, end_poll = 0;
+    while (std::getline(input, line)) {
+      if (ended || line.size() > 512) return Fail("data after end or oversized trace row");
+      std::istringstream row(line);
+      std::string kind, extra;
+      row >> kind;
+      if (kind == "END") {
+        if (!(row >> end_time >> end_poll) || (row >> extra) || parsed.empty() ||
+            end_time < parsed.back().micros || end_time > kMaxMicros ||
+            end_poll < parsed.back().poll || end_poll > kMaxPolls || !parsed.back().state.neutral())
+          return Fail("invalid end marker (release all controls before finishing)");
+        ended = true;
+        continue;
+      }
+      InputTraceEvent event;
+      uint64_t result, packet, buttons, lt, rt;
+      int64_t lx, ly, rx, ry;
+      if (kind != "S" ||
+          !(row >> event.micros >> event.poll >> result >> packet >> buttons >> lt >> rt >> lx >>
+            ly >> rx >> ry) ||
+          (row >> extra) || event.micros > kMaxMicros || !event.poll || event.poll > kMaxPolls ||
+          (result != 0 && result != 1167) || packet > UINT32_MAX || buttons > UINT16_MAX ||
+          lt > UINT8_MAX || rt > UINT8_MAX || lx < INT16_MIN || lx > INT16_MAX ||
+          ly < INT16_MIN || ly > INT16_MAX || rx < INT16_MIN || rx > INT16_MAX ||
+          ry < INT16_MIN || ry > INT16_MAX || parsed.size() >= kMaxEvents ||
+          (parsed.empty() && (event.micros != 0 || event.poll != 1)) ||
+          (!parsed.empty() &&
+           (event.micros < parsed.back().micros || event.poll <= parsed.back().poll)))
+        return Fail("invalid or out-of-order input trace row");
+      event.state = {uint32_t(result), uint32_t(packet), uint16_t(buttons),
+                     uint8_t(lt),      uint8_t(rt),      int16_t(lx),
+                     int16_t(ly),      int16_t(rx),      int16_t(ry)};
+      parsed.push_back(event);
+    }
+    if (!ended || input.bad()) return Fail("unfinished input recording");
+    events_ = std::move(parsed);
+    end_micros_ = end_time;
+    end_poll_ = end_poll;
+    by_poll_ = by_poll;
+    replay_ = true;
+    return true;
+  }
+  bool Record(uint64_t micros, const InputTraceState& state, bool finish = false) {
+    if (!file_) return false;
+    ++polls_;
+    last_micros_ = micros;
+    if (micros > kMaxMicros || polls_ > kMaxPolls)
+      return Fail("input recording exceeded duration/poll bound");
+    auto compare = state;
+    compare.packet = last_.packet;
+    if (!have_last_ || compare != last_) {
+      if (++cursor_ > kMaxEvents) return Fail("input recording exceeded event bound");
+      if (std::fprintf(file_, "S %llu %llu %u %u %u %u %u %d %d %d %d\n",
+                       static_cast<unsigned long long>(micros),
+                       static_cast<unsigned long long>(polls_), state.result, state.packet,
+                       unsigned(state.buttons), unsigned(state.lt), unsigned(state.rt),
+                       int(state.lx), int(state.ly), int(state.rx), int(state.ry)) < 0 ||
+          std::fflush(file_))
+        return Fail("cannot persist input trace row");
+      last_ = state;
+      have_last_ = true;
+    }
+    if (finish && state.released()) {
+      if (!state.neutral()) {
+        if (++polls_ > kMaxPolls || ++cursor_ > kMaxEvents)
+          return Fail("no room for terminal input release");
+        if (std::fprintf(file_, "S %llu %llu %u %u 0 0 0 0 0 0 0\n",
+                         static_cast<unsigned long long>(micros),
+                         static_cast<unsigned long long>(polls_), state.result,
+                         state.packet + 1) < 0 ||
+            std::fflush(file_))
+          return Fail("cannot persist terminal input release");
+      }
+      if (std::fprintf(file_, "END %llu %llu\n", static_cast<unsigned long long>(micros),
+                       static_cast<unsigned long long>(polls_)) < 0 ||
+          std::fflush(file_))
+        return Fail("cannot finish input trace");
+      const int result = std::fclose(file_);
+      file_ = nullptr;
+      if (result) return Fail("cannot close input trace");
+      complete_ = true;
+    }
+    return true;
+  }
+  InputTraceState Replay(uint64_t micros) {
+    ++polls_;
+    if (cursor_ < events_.size() &&
+        (by_poll_ ? polls_ >= events_[cursor_].poll : micros >= events_[cursor_].micros))
+      last_ = events_[cursor_++].state;
+    if (!complete_ && cursor_ == events_.size() &&
+        (by_poll_ ? polls_ >= end_poll_ : micros >= end_micros_)) {
+      complete_ = true;
+      const uint32_t packet = last_.packet + (last_.neutral() ? 0 : 1);
+      const uint32_t result = last_.result;
+      last_ = {};
+      last_.packet = packet;
+      last_.result = result;
+    }
+    return last_;
+  }
+  bool recording() const { return file_ != nullptr; }
+  bool replaying() const { return replay_; }
+  bool complete() const { return complete_; }
+  const std::string& error() const { return error_; }
+
+ private:
+  bool Fail(std::string message) {
+    error_ = std::move(message);
+    if (file_) std::fclose(file_);
+    file_ = nullptr;
+    return false;
+  }
+  FILE* file_ = nullptr;
+  std::vector<InputTraceEvent> events_;
+  InputTraceState last_{};
+  uint64_t polls_ = 0, end_micros_ = 0, end_poll_ = 0, last_micros_ = 0;
+  size_t cursor_ = 0;
+  bool have_last_ = false, replay_ = false, by_poll_ = false, complete_ = false;
+  std::string error_;
+};
 
 Error NotFound(const char* what) {
   return Error(ErrorCategory::kNotFound, what);
@@ -99,6 +288,24 @@ struct InputSystem::State {
   std::mutex pointer_mutex;
   MoveOnlyFunction<void()> pointer_listener;
   u64 pointer_serial = 0;
+
+  std::unique_ptr<InputTrace> trace;
+  std::chrono::steady_clock::time_point trace_start{};
+  std::filesystem::path trace_stop_path;
+  u64 trace_polls = 0;
+  bool trace_finish_requested = false;
+  bool trace_reported = false;
+
+  u64 TraceMicrosLocked() {
+    if (trace_polls++ == 0) {
+      trace_start = std::chrono::steady_clock::now();
+      return 0;
+    }
+    return static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                              trace_start)
+            .count());
+  }
 
   bool IsActive() const {
     return focused.load(std::memory_order_relaxed) && captured.load(std::memory_order_relaxed);
@@ -349,6 +556,28 @@ Result<void> InputSystem::Start(std::span<rex::hid::IInputDriver* const> selecte
   State& state = *state_;
   state.keyboard_mouse->RefreshBinds();
   std::lock_guard lock(state.mutex);
+  const std::string record = settings_.input_record_path.Get();
+  const std::string replay = settings_.input_replay_path.Get();
+  if (!record.empty() && !replay.empty()) {
+    return std::unexpected(Error(ErrorCategory::kConfig, "record and replay are mutually exclusive"));
+  }
+  if (!record.empty() || !replay.empty()) {
+    state.trace = std::make_unique<InputTrace>();
+    const bool opened = !record.empty()
+                            ? state.trace->OpenRecord(record)
+                            : state.trace->OpenReplay(replay, settings_.input_replay_clock.Get() == "poll");
+    if (!opened) {
+      REXLOG_CAT_ERROR(log::hid, "Input trace: {}", state.trace->error());
+      return std::unexpected(Error(ErrorCategory::kConfig, state.trace->error()));
+    }
+    state.trace_stop_path = record + ".stop";
+    state.trace_polls = 0;
+    state.trace_finish_requested = false;
+    state.trace_reported = false;
+    REXLOG_CAT_INFO(log::hid, "Input trace: mode={} path='{}' clock={} user=0",
+                    record.empty() ? "replay" : "record", record.empty() ? replay : record,
+                    settings_.input_replay_clock.Get());
+  }
   state.sources.assign(selected.begin(), selected.end());
   state.keyboard_mouse_source = static_cast<u32>(state.sources.size());
   state.sources.push_back(state.keyboard_mouse.get());
@@ -362,6 +591,7 @@ Result<void> InputSystem::Start(std::span<rex::hid::IInputDriver* const> selecte
 void InputSystem::Stop() {
   State& state = *state_;
   std::lock_guard lock(state.mutex);
+  state.trace.reset();
   state.sources.clear();
   state.devices.clear();
   state.users = {};
@@ -376,9 +606,58 @@ Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
   Result<PadReading> result = std::unexpected(NotFound("input is not started"));
   {
     std::lock_guard lock(state.mutex);
+    if (state.started && state.trace && state.trace->replaying() && !state.trace->complete() &&
+        user == 0) {
+      const auto value = state.trace->Replay(state.TraceMicrosLocked());
+      if (state.trace->complete() && !state.trace_reported) {
+        state.trace_reported = true;
+        REXLOG_CAT_INFO(log::hid, "Input trace replay complete: route ended with controls released");
+      }
+      if (value.result != 0) {
+        return std::unexpected(NotFound("trace pad disconnected"));
+      }
+      PadReading reading{};
+      reading.packet = value.packet;
+      reading.state.buttons = value.buttons;
+      reading.state.left_trigger = value.lt;
+      reading.state.right_trigger = value.rt;
+      reading.state.thumb_lx = value.lx;
+      reading.state.thumb_ly = value.ly;
+      reading.state.thumb_rx = value.rx;
+      reading.state.thumb_ry = value.ry;
+      return reading;
+    }
     if (state.started) {
       state.RefreshDevicesLocked(events);
       result = state.ReadUserLocked(user);
+      if (state.trace && state.trace->recording() && !state.trace->complete() && user == 0) {
+        std::error_code ec;
+        if (!state.trace_finish_requested && std::filesystem::exists(state.trace_stop_path, ec)) {
+          state.trace_finish_requested = true;
+          std::filesystem::remove(state.trace_stop_path, ec);
+        }
+        InputTraceState ts{};
+        if (result) {
+          ts = {0u,
+                result->packet,
+                result->state.buttons,
+                result->state.left_trigger,
+                result->state.right_trigger,
+                result->state.thumb_lx,
+                result->state.thumb_ly,
+                result->state.thumb_rx,
+                result->state.thumb_ry};
+        } else {
+          ts.result = 1167u;
+        }
+        if (!state.trace->Record(state.TraceMicrosLocked(), ts, state.trace_finish_requested)) {
+          REXLOG_CAT_ERROR(log::hid, "Input trace recording failed: {}", state.trace->error());
+        } else if (state.trace->complete() && !state.trace_reported) {
+          state.trace_reported = true;
+          REXLOG_CAT_INFO(log::hid,
+                          "Input trace recording complete: controls released, end marker persisted");
+        }
+      }
     }
   }
   state.Fire(events);

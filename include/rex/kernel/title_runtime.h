@@ -26,6 +26,8 @@
 struct PPCFuncMapping;
 
 namespace rex {
+class IPhysicalMemory;
+class IPhysicalWriteWatch;
 namespace filesystem {
 class IFileSystem;
 class IXDBFTitleData;
@@ -175,6 +177,18 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
   /** Returns the host base of the title guest memory. It is valid from Load until Unload. */
   rex::memory::GuestMembase GetMembase();
+
+  /** Returns the host base of guest physical memory, or null when not loaded. */
+  u8* GetPhysicalMembase() const;
+
+  /** Translates a guest virtual address to its guest physical address, or UINT32_MAX. */
+  u32 GetPhysicalAddress(u32 guest_address) const;
+
+  /** Returns the physical memory interface, or null when not loaded. */
+  IPhysicalMemory* GetPhysicalMemory();
+
+  /** Returns the physical write-watch interface, or null when not loaded. */
+  IPhysicalWriteWatch* GetPhysicalWriteWatch();
 
   kernel::ITitleExit& GetTitleExit();
 

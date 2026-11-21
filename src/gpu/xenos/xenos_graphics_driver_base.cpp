@@ -98,6 +98,12 @@ void XenosGraphicsDriverBase::ResizeSurface(u32 width, u32 height) {
 }
 
 bool XenosGraphicsDriverBase::BeginPresent() {
+  {
+    std::lock_guard lock(hooks_mutex_);
+    if (!pending_host_rendering_) {
+      return false;
+    }
+  }
   return presentation_ && presentation_->ConnectToWindow();
 }
 
@@ -147,6 +153,23 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
   }
 
   command_processor_ = CreateCommandProcessor();
+  {
+    std::lock_guard lock(hooks_mutex_);
+    command_processor_->SetHostRendering(pending_host_rendering_);
+    if (pending_draw_observer_) {
+      command_processor_->SetDrawObserver(pending_draw_observer_, pending_draw_observer_user_);
+    }
+    if (pending_signal_gate_) {
+      command_processor_->SetSignalGate(pending_signal_gate_, pending_signal_gate_user_);
+    }
+    if (pending_swap_observer_) {
+      command_processor_->SetSwapObserver(pending_swap_observer_, pending_swap_observer_user_);
+    }
+    if (pending_occlusion_query_resolver_) {
+      command_processor_->SetOcclusionQueryResolver(pending_occlusion_query_resolver_,
+                                                    pending_occlusion_query_resolver_user_);
+    }
+  }
   if (!command_processor_->Initialize()) {
     REXGPU_ERROR("Unable to initialize command processor");
     return Err(ErrorCategory::kRuntime, "Unable to initialize command processor");
@@ -325,6 +348,64 @@ Result<void> XenosGraphicsDriverBase::InitializeShaderStorage(const std::filesys
     });
   }
   return Ok();
+}
+
+bool XenosGraphicsDriverBase::SetDrawObserver(GpuDrawObserver observer, void* user) {
+  std::lock_guard lock(hooks_mutex_);
+  pending_draw_observer_ = observer;
+  pending_draw_observer_user_ = user;
+  if (command_processor_) {
+    command_processor_->SetDrawObserver(observer, user);
+  }
+  return true;
+}
+
+bool XenosGraphicsDriverBase::SetHostRendering(bool enabled) {
+  std::lock_guard lock(hooks_mutex_);
+  pending_host_rendering_ = enabled;
+  if (command_processor_) {
+    command_processor_->SetHostRendering(enabled);
+  }
+  return true;
+}
+
+bool XenosGraphicsDriverBase::SetSignalGate(GpuSignalGate gate, void* user) {
+  std::lock_guard lock(hooks_mutex_);
+  pending_signal_gate_ = gate;
+  pending_signal_gate_user_ = user;
+  if (command_processor_) {
+    command_processor_->SetSignalGate(gate, user);
+  }
+  return true;
+}
+
+bool XenosGraphicsDriverBase::SetSwapObserver(GpuSwapObserver observer, void* user) {
+  std::lock_guard lock(hooks_mutex_);
+  pending_swap_observer_ = observer;
+  pending_swap_observer_user_ = user;
+  if (command_processor_) {
+    command_processor_->SetSwapObserver(observer, user);
+  }
+  return true;
+}
+
+bool XenosGraphicsDriverBase::SetOcclusionQueryResolver(OcclusionQueryResolver resolver,
+                                                        void* user) {
+  std::lock_guard lock(hooks_mutex_);
+  pending_occlusion_query_resolver_ = resolver;
+  pending_occlusion_query_resolver_user_ = user;
+  if (command_processor_) {
+    command_processor_->SetOcclusionQueryResolver(resolver, user);
+  }
+  return true;
+}
+
+bool XenosGraphicsDriverBase::GetGammaRamp(GammaRamp& ramp) const {
+  return command_processor_ && command_processor_->GetGammaRamp(ramp);
+}
+
+bool XenosGraphicsDriverBase::GetSwapCounts(u64& issued, u64& executed) const {
+  return command_processor_ && command_processor_->GetSwapCounts(issued, executed);
 }
 
 }  // namespace rex::gpu

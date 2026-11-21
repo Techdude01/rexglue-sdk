@@ -532,6 +532,7 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    */
   void EnableAccessCallbacks(u32 physical_address, u32 length,
                              bool enable_invalidation_notifications, bool enable_data_providers);
+  void UnprotectAndUnwatchRangeLocked(u32 physical_address, u32 length, bool unprotect = true);
   /**
    * Triggers the physical memory access callbacks of the watched pages in a range.
    *
@@ -723,6 +724,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   void EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
                                            bool enable_invalidation_notifications,
                                            bool enable_data_providers);
+  void UnwatchPhysicalMemoryLocked(u32 physical_address, u32 length, bool unprotect = true);
 
   /**
    * Allocates virtual memory from the system heap, kept apart from title memory but reachable with

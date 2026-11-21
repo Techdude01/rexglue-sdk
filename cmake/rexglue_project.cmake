@@ -43,17 +43,20 @@ endfunction ()
 # REXGLUE_ENTRYPOINT_GENERATED_SOURCES, REXGLUE_ENTRYPOINT_PREFIX, REXGLUE_ENTRYPOINT_INCLUDE_DIR,
 # REXGLUE_RECOMP_OPTIONS and REXGLUE_RECOMP_OPTIMIZED.
 macro (rexglue_project name)
-  cmake_parse_arguments(_rexglue_project "" "OUTPUT_DIR" "" ${ARGN})
+  cmake_parse_arguments(_rexglue_project "" "OUTPUT_DIR;MANIFEST" "" ${ARGN})
   if (_rexglue_project_UNPARSED_ARGUMENTS OR _rexglue_project_KEYWORDS_MISSING_VALUES)
     message(
       FATAL_ERROR
-        "rexglue_project: expected rexglue_project(<name> [OUTPUT_DIR <dir>]), got extra or "
+        "rexglue_project: expected rexglue_project(<name> [OUTPUT_DIR <dir>] [MANIFEST <file>]), got extra or "
         "incomplete arguments: ${_rexglue_project_UNPARSED_ARGUMENTS} "
         "${_rexglue_project_KEYWORDS_MISSING_VALUES}"
     )
   endif ()
   if (NOT _rexglue_project_OUTPUT_DIR)
     set(_rexglue_project_OUTPUT_DIR generated)
+  endif ()
+  if (NOT _rexglue_project_MANIFEST)
+    set(_rexglue_project_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/${name}_manifest.toml")
   endif ()
   set_property(GLOBAL PROPERTY REXGLUE_PROJECT_NAME "${name}")
 
@@ -100,7 +103,7 @@ macro (rexglue_project name)
   endif ()
   rexglue_add_codegen(
     ${name}_codegen
-    MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/${name}_manifest.toml"
+    MANIFEST "${_rexglue_project_MANIFEST}"
     OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
@@ -113,6 +116,7 @@ macro (rexglue_project name)
   endif ()
 
   unset(_rexglue_project_OUTPUT_DIR)
+  unset(_rexglue_project_MANIFEST)
   unset(_rexglue_project_UNPARSED_ARGUMENTS)
   unset(_rexglue_project_KEYWORDS_MISSING_VALUES)
 endmacro ()
