@@ -252,16 +252,24 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
           file->GetAbsolutePath().ends_with("menu.ds")) {
         auto* mem = static_cast<u8*>(static_cast<void*>(buffer));
         if (mem) {
-          const u8 dark_sig[] = {0x00, 0x00, 0x05, 0x03, 0x41, 0x10, 0x00, 0x00,
-                                 0x00, 0x00, 0x06, 0x03, 0x41, 0xF8, 0x00, 0x00,
-                                 0x00, 0x00, 0x07, 0x03, 0x40, 0xA0, 0x00, 0x00};
-          const u8 read_sig[] = {0x00, 0x00, 0x05, 0x03, 0x42, 0x8C, 0x00, 0x00,
-                                 0x00, 0x00, 0x06, 0x03, 0x42, 0xD2, 0x00, 0x00,
-                                 0x00, 0x00, 0x07, 0x03, 0x42, 0x70, 0x00, 0x00};
-          for (size_t off = 0x3100; off < std::min<size_t>(bytes_read - sizeof(dark_sig), 0x3500);
-               off += 4) {
-            if (std::memcmp(mem + off, dark_sig, sizeof(dark_sig)) == 0) {
-              std::memcpy(mem + off, read_sig, sizeof(read_sig));
+          const u8 f9[] = {0x41, 0x10, 0x00, 0x00};
+          const u8 f31[] = {0x41, 0xF8, 0x00, 0x00};
+          const u8 f5[] = {0x40, 0xA0, 0x00, 0x00};
+          const u8 f70[] = {0x42, 0x8C, 0x00, 0x00};
+          const u8 f105[] = {0x42, 0xD2, 0x00, 0x00};
+          const u8 f60[] = {0x42, 0x70, 0x00, 0x00};
+          for (size_t off = 0x3100; off < std::min<size_t>(bytes_read - 24, 0x4000); off += 4) {
+            if (mem[off] == 0x00 && mem[off + 1] == 0x00 && mem[off + 3] == 0x03 &&
+                mem[off + 8] == 0x00 && mem[off + 9] == 0x00 && mem[off + 11] == 0x03 &&
+                mem[off + 16] == 0x00 && mem[off + 17] == 0x00 && mem[off + 19] == 0x03 &&
+                mem[off + 10] == static_cast<u8>(mem[off + 2] + 1) &&
+                mem[off + 18] == static_cast<u8>(mem[off + 2] + 2) &&
+                std::memcmp(mem + off + 4, f9, 4) == 0 &&
+                std::memcmp(mem + off + 12, f31, 4) == 0 &&
+                std::memcmp(mem + off + 20, f5, 4) == 0) {
+              std::memcpy(mem + off + 4, f70, 4);
+              std::memcpy(mem + off + 12, f105, 4);
+              std::memcpy(mem + off + 20, f60, 4);
               REXKRNL_INFO("[cosmic_menu] Decoupled menu.ds toggle option unselected color at {:#x}",
                            off);
             }

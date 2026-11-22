@@ -32,6 +32,9 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
   REX_SETTING(bool, hidden_window, false,
               "Show the window off all displays so Cocoa/SDL keep full display-link pacing",
               kStartupOnly);
+  REX_SETTING(bool, start_hidden, false,
+              "Keep the window hidden at creation until the app explicitly shows it",
+              kStartupOnly);
 
   SDL3UIDriver();
   ~SDL3UIDriver() override;

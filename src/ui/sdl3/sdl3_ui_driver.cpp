@@ -507,7 +507,8 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   s.monitor = config.monitor;
   SetLimits(config.min_width, config.min_height, config.aspect_ratio);
   s.CenterOnMonitor();
-  if (s.fullscreen && !hidden_window.Get()) {
+  const bool defer_show = start_hidden.Get() && !hidden_window.Get();
+  if (s.fullscreen && !hidden_window.Get() && !defer_show) {
     s.ApplyFullscreenMode();
     SDL_SetWindowFullscreen(s.window, true);
   }
@@ -529,7 +530,9 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
     SDL_free(displays);
     SDL_SetWindowPosition(s.window, off_x + 64, 64);
   }
-  SDL_ShowWindow(s.window);
+  if (!defer_show) {
+    SDL_ShowWindow(s.window);
+  }
   s.has_focus = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
   return Ok();
 }
