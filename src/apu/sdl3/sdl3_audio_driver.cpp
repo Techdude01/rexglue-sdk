@@ -39,6 +39,14 @@ Result<void> SDL3AudioDriver::Initialize(IDriverContext& context) {
   Result<void> result = Ok();
   const Result<void> ran = context.RunOnUIThread([&result] {
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+    // Match the Xbox 360 XAudio2 hardware quantum (256 samples = 5.333 ms @ 48 kHz).
+    // SDL3 defaults to 1024 frames at 48 kHz, which pulls 4 XAudio2 frames in a single <0.1 ms
+    // burst every 21.33 ms and wraps 1024-sample guest ring-buffer cursors (e.g. FMOD/XAudio2)
+    // back to the same offset before the guest mixer's 1 ms poll observes movement.
+    if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES)) {
+      SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES,
+                  std::to_string(kAudioChannelSamples).c_str());
+    }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
       result = Err(ErrorCategory::kPlatform,
                    std::format("SDL_InitSubSystem(SDL_INIT_AUDIO) failed: {}", SDL_GetError()));
