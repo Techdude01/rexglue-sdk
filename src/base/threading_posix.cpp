@@ -1942,7 +1942,10 @@ class PosixThread : public PosixConditionHandle<Thread> {
 
   void SetName(std::string name) override {
     handle_.WaitStarted();
-    Thread::SetName(name);
+    {
+      std::lock_guard<std::mutex> lock(name_mutex_);
+      Thread::SetName(name);
+    }
     if (name.length() > 15) {
       name = name.substr(0, 15);
     }
@@ -1984,6 +1987,9 @@ class PosixThread : public PosixConditionHandle<Thread> {
   void HandleRedirect(int signal, void* signal_context) {
     handle_.HandleRedirect(signal, signal_context);
   }
+
+ private:
+  std::mutex name_mutex_;
 };
 
 thread_local PosixThread* g_current_thread = nullptr;

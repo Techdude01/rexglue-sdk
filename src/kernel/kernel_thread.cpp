@@ -451,9 +451,14 @@ X_STATUS KernelThread::Create() {
 
     rex::platform::SetCallerThreadID(GetHandle());
 
-    thread_->SetName(thread_name_);
+    std::string initial_name;
+    {
+      std::lock_guard<std::mutex> lock(thread_lock_);
+      thread_->SetName(thread_name_);
+      initial_name = thread_name_;
+    }
 
-    REX_PROFILE_THREAD(thread_name_.c_str());
+    REX_PROFILE_THREAD(initial_name.c_str());
     REX_PERF_INC("active_threads");
 
     current_thread_tls = this;
@@ -598,8 +603,13 @@ void KernelThread::ReleaseReference() {
 }
 
 int KernelThread::Execute() {
+  std::string name_copy;
+  {
+    std::lock_guard<std::mutex> lock(thread_lock_);
+    name_copy = thread_name_;
+  }
   REXSYS_DEV("Execute thid {} (handle={:08X}, '{}', native={:08X})", thread_id_, GetHandle(),
-             thread_name_, thread_->GetSystemID());
+             name_copy, thread_->GetSystemID());
 
   thread_state_->GetContext()->fpscr.InitHost();
   CheckStop();
